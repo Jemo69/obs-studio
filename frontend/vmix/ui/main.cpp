@@ -32,11 +32,14 @@ int main(int argc, char *argv[])
 	parser.setApplicationDescription("OBS Studio vMix-style Live Production Switcher");
 	parser.addHelpOption();
 	QCommandLineOption portOpt(QStringList() << "p" << "port", "HTTP API port (0 for random).", "port", "8088");
+	QCommandLineOption ptzPortOpt(QStringList() << "ptz-port", "VISCA-over-IP UDP target port.", "ptz-port", "52381");
 	parser.addOption(portOpt);
+	parser.addOption(ptzPortOpt);
 	parser.process(app);
 
 	const uint16_t port = static_cast<uint16_t>(parser.value(portOpt).toUInt());
-	obs::vmix::ui::VmixMainWindow window(port);
+	const uint16_t ptzPort = static_cast<uint16_t>(parser.value(ptzPortOpt).toUInt());
+	obs::vmix::ui::VmixMainWindow window(port, ptzPort);
 	window.resize(1440, 900);
 	window.show();
 

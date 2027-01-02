@@ -27,6 +27,8 @@ add_executable(obs-vmix-switcher
   "${VMIX_CORE_DIR}/DataSourceBinder.cpp"
   "${VMIX_CORE_DIR}/ReplayController.cpp"
   "${VMIX_CORE_DIR}/PtzController.cpp"
+  "${VMIX_CORE_DIR}/MultiCorderController.cpp"
+  "${VMIX_CORE_DIR}/MixInputManager.cpp"
 )
 
 target_include_directories(obs-vmix-switcher PRIVATE

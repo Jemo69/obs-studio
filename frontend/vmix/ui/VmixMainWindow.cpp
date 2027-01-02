@@ -27,6 +27,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHostAddress>
 #include <QLineEdit>
 #include <QScrollArea>
 #include <QSplitter>
@@ -78,7 +79,7 @@ QString ExtractHttpQuery(const QByteArray &request)
 
 } // namespace
 
-VmixMainWindow::VmixMainWindow(uint16_t apiPort, QWidget *parent)
+VmixMainWindow::VmixMainWindow(uint16_t apiPort, uint16_t ptzPort, QWidget *parent)
 	: QMainWindow(parent),
 	  overlays_(OverlayChannelBackend{
 		  [](uint32_t, std::string_view, const OverlayTransitionSpec &) { return true; },
@@ -113,7 +114,12 @@ VmixMainWindow::VmixMainWindow(uint16_t apiPort, QWidget *parent)
 			  return false;
 		  }
 		  return true;
-	  })
+	  }),
+	  multiCorderCtrl_(IsoRecorderBackend{
+		  [](const IsoChannelConfig &) { return true; },
+		  [](std::string_view) {},
+	  }),
+	  ptzPort_(ptzPort)
 {
 	setWindowTitle("OBS Studio — vMix Live Production Switcher");
 
@@ -197,6 +203,8 @@ VmixMainWindow::VmixMainWindow(uint16_t apiPort, QWidget *parent)
 		LogApiEvent(QString("HTTP API failed to bind port %1").arg(apiPort));
 	}
 
+	ptzSocket_ = new QUdpSocket(this);
+
 	// Default live overlay 2 (channel bug) so the switcher looks unmistakably live on launch.
 	overlays_.Show(2, "bug-obs", {OverlayTransitionType::Fade, 300, 1});
 
@@ -204,6 +212,7 @@ VmixMainWindow::VmixMainWindow(uint16_t apiPort, QWidget *parent)
 	RefreshAllUi();
 	RefreshCsvTable();
 	RefreshReplayList();
+	RefreshMixIsoTab();
 	RefreshTriggersList();
 
 	animTimer_ = new QTimer(this);
@@ -289,6 +298,15 @@ void VmixMainWindow::SeedDemoProduction()
 	ptz_.SetPresetLabel("cam-1", 1, "Anchor Tight");
 	ptz_.SetPresetLabel("cam-1", 2, "Podium");
 	ptz_.SetPresetLabel("cam-1", 3, "Two-Shot");
+
+	// MultiCorder ISO channels with discrete audio bus routing (vMix 29).
+	multiCorderCtrl_.ConfigureChannel("cam-1", "/nvme0/iso", AudioBus::A, IsoContainer::Mkv, true);
+	multiCorderCtrl_.ConfigureChannel("cam-2", "/nvme1/iso", AudioBus::B, IsoContainer::Mp4, true);
+	multiCorderCtrl_.ConfigureChannel("vset-1", "/nvme2/iso", AudioBus::Master, IsoContainer::Mp4, true);
+	multiCorderCtrl_.ConfigureChannel("call-1", "/nvme3/iso", AudioBus::C, IsoContainer::Mov, true);
+
+	// Secondary Mix 2 switcher.
+	mixManager_.CreateMix(2, "Stage Feed", "cam-1", "cam-2");
 
 	programUuid_ = "cam-1";
 	previewUuid_ = "cam-2";
@@ -558,11 +576,12 @@ QWidget *VmixMainWindow::BuildLowerWorkspace()
 	sideV->setSpacing(0);
 
 	sideTabs_ = new QTabWidget(sidePanel);
-	sideTabs_->addTab(BuildAudioTab(), "Audio Mixer");
+	sideTabs_->addTab(BuildAudioTab(), "Audio");
 	sideTabs_->addTab(BuildReplayTab(), "Replay");
-	sideTabs_->addTab(BuildTitlesTab(), "Titles / Data");
+	sideTabs_->addTab(BuildTitlesTab(), "Titles");
 	sideTabs_->addTab(BuildPtzTab(), "PTZ");
-	sideTabs_->addTab(BuildTriggersApiTab(), "Triggers / API");
+	sideTabs_->addTab(BuildMixIsoTab(), "Mix/ISO");
+	sideTabs_->addTab(BuildTriggersApiTab(), "API");
 	sideV->addWidget(sideTabs_, 1);
 
 	h->addWidget(sidePanel, 4);
@@ -925,12 +944,59 @@ QWidget *VmixMainWindow::BuildPtzTab()
 	}
 	v->addLayout(presetGrid);
 
+	ptzTargetLabel_ = new QLabel(QString("UDP Target: %1:%2").arg(ptzHost_).arg(ptzPort_), w);
+	ptzTargetLabel_->setStyleSheet("color: #9ca3af; font-size: 10px;");
+	v->addWidget(ptzTargetLabel_);
+
 	ptzHexLabel_ = new QLabel("Last VISCA packet: (ready)", w);
 	ptzHexLabel_->setWordWrap(true);
 	ptzHexLabel_->setStyleSheet("background: #101010; border: 1px solid #3c3c3c; padding: 6px; "
 				    "font-family: monospace; color: #38bdf8; font-size: 10px;");
 	v->addWidget(ptzHexLabel_);
 	v->addStretch(1);
+	return w;
+}
+
+QWidget *VmixMainWindow::BuildMixIsoTab()
+{
+	auto *w = new QWidget();
+	auto *v = new QVBoxLayout(w);
+	v->setContentsMargins(6, 6, 6, 6);
+	v->setSpacing(6);
+
+	auto *mixLbl = new QLabel("MIX 2 — STAGE FEED (SECONDARY SWITCHER)", w);
+	mixLbl->setObjectName("SectionLabel");
+	v->addWidget(mixLbl);
+
+	auto *mixRow = new QHBoxLayout();
+	mix2StatusLabel_ = new QLabel("PGM: cam-1  |  PRV: cam-2", w);
+	mix2StatusLabel_->setStyleSheet("background: #111111; border: 1px solid #3c3c3c; padding: 4px 6px; "
+					"font-family: monospace; font-size: 10px;");
+	auto *mixCutBtn = new QPushButton("Mix 2 Cut", w);
+	connect(mixCutBtn, &QPushButton::clicked, this, [this]() {
+		if (mixManager_.Cut(2)) {
+			const auto st = mixManager_.GetMix(2);
+			LogApiEvent(QString("[MIX 2] Cut -> PGM %1 / PRV %2")
+					    .arg(QString::fromStdString(st->programUuid),
+						 QString::fromStdString(st->previewUuid)));
+			RefreshMixIsoTab();
+		}
+	});
+	mixRow->addWidget(mix2StatusLabel_, 1);
+	mixRow->addWidget(mixCutBtn);
+	v->addLayout(mixRow);
+
+	auto *isoLbl = new QLabel("MULTICORDER ISO CHANNELS (PER-CHANNEL BUS)", w);
+	isoLbl->setObjectName("SectionLabel");
+	v->addWidget(isoLbl);
+
+	isoTable_ = new QTableWidget(w);
+	isoTable_->setColumnCount(4);
+	isoTable_->setHorizontalHeaderLabels({"Source", "Bus", "Fmt", "Status"});
+	isoTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+	isoTable_->verticalHeader()->setVisible(false);
+	v->addWidget(isoTable_, 1);
+
 	return w;
 }
 
@@ -1007,7 +1073,17 @@ QWidget *VmixMainWindow::BuildFooterBar()
 	multiCorderBtn_->setCheckable(true);
 	connect(multiCorderBtn_, &QPushButton::toggled, this, [this](bool on) {
 		multiCorder_ = on;
-		LogApiEvent(on ? "[MULTICORDER] ISO recording 4 camera angles" : "[MULTICORDER] Stopped");
+		if (on) {
+			const size_t n = multiCorderCtrl_.StartAll();
+			LogApiEvent(QString("[MULTICORDER] Started %1 ISO channels").arg(n));
+		} else {
+			const size_t n = multiCorderCtrl_.StopAll();
+			LogApiEvent(QString("[MULTICORDER] Stopped %1 ISO channels").arg(n));
+		}
+		multiCorderBtn_->setText(multiCorder_
+						 ? QString("ISO REC (%1)").arg(multiCorderCtrl_.ActiveCount())
+						 : "MultiCorder");
+		RefreshMixIsoTab();
 	});
 	l->addWidget(multiCorderBtn_);
 
@@ -1146,6 +1222,35 @@ void VmixMainWindow::RefreshCsvTable()
 	csvRowLabel_->setText(QString("Row %1/%2").arg(dataBinder_.SelectedRow() + 1).arg(dataBinder_.RowCount()));
 }
 
+void VmixMainWindow::RefreshMixIsoTab()
+{
+	if (mix2StatusLabel_) {
+		if (const auto st = mixManager_.GetMix(2)) {
+			mix2StatusLabel_->setText(QString("PGM: %1  |  PRV: %2")
+							  .arg(QString::fromStdString(st->programUuid),
+							       QString::fromStdString(st->previewUuid)));
+		}
+	}
+	if (!isoTable_) {
+		return;
+	}
+	const auto &channels = multiCorderCtrl_.Channels();
+	isoTable_->setRowCount(static_cast<int>(channels.size()));
+	for (int r = 0; r < static_cast<int>(channels.size()); ++r) {
+		const IsoChannelConfig &ch = channels[static_cast<size_t>(r)];
+		const QString fmt = (ch.container == IsoContainer::Mkv) ? "MKV"
+				    : (ch.container == IsoContainer::Mov) ? "MOV"
+									  : "MP4";
+		const std::string_view busName = AudioBusMatrix::BusName(ch.audioBus);
+		isoTable_->setItem(r, 0, new QTableWidgetItem(QString::fromStdString(ch.sourceUuid)));
+		isoTable_->setItem(r, 1, new QTableWidgetItem(QString("BUS %1").arg(QString::fromUtf8(busName.data(), static_cast<int>(busName.size())))));
+		isoTable_->setItem(r, 2, new QTableWidgetItem(fmt));
+		auto *statusItem = new QTableWidgetItem(ch.recording ? "REC" : "IDLE");
+		statusItem->setForeground(ch.recording ? QColor("#4ade80") : QColor("#9ca3af"));
+		isoTable_->setItem(r, 3, statusItem);
+	}
+}
+
 RenderContextState VmixMainWindow::BuildRenderContext() const
 {
 	RenderContextState ctx;
@@ -1260,7 +1365,9 @@ void VmixMainWindow::OnAnimationTick()
 		const uint64_t nowSec = frameTick_ / 30;
 		recordBtn_->setText(recording_ ? QString("REC %1").arg(FormatDuration(nowSec - recordStartSec_)) : "Record");
 		streamBtn_->setText(streaming_ ? QString("LIVE %1").arg(FormatDuration(nowSec - streamStartSec_)) : "Stream");
-		multiCorderBtn_->setText(multiCorder_ ? "ISO REC (4)" : "MultiCorder");
+		multiCorderBtn_->setText(multiCorder_
+						 ? QString("ISO REC (%1)").arg(multiCorderCtrl_.ActiveCount())
+						 : "MultiCorder");
 	}
 
 	RefreshAllUi();
@@ -1494,9 +1601,18 @@ void VmixMainWindow::OnReplayPlaySelected()
 
 void VmixMainWindow::OnPtzCommand(const QString &label, const std::vector<uint8_t> &packet)
 {
+	qint64 sent = -1;
+	if (ptzSocket_) {
+		sent = ptzSocket_->writeDatagram(reinterpret_cast<const char *>(packet.data()),
+						 static_cast<qint64>(packet.size()),
+						 QHostAddress(ptzHost_), ptzPort_);
+	}
 	const QString hex = BytesToHex(packet);
-	ptzHexLabel_->setText(QString("%1\n%2").arg(label, hex));
-	LogApiEvent(QString("[PTZ VISCA] %1: %2").arg(label, hex));
+	const QString status = (sent == static_cast<qint64>(packet.size()))
+				       ? QString("UDP sent %1 B -> %2:%3").arg(sent).arg(ptzHost_).arg(ptzPort_)
+				       : QString("UDP send failed (%1)").arg(sent);
+	ptzHexLabel_->setText(QString("%1  •  %2\n%3").arg(label, status, hex));
+	LogApiEvent(QString("[PTZ VISCA] %1 (%2): %3").arg(label, status, hex));
 }
 
 void VmixMainWindow::OnHttpConnection()
