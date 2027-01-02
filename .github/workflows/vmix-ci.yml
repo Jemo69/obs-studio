@@ -1,0 +1,98 @@
+name: vMix CI
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "frontend/vmix/**"
+      - "test/vmix/**"
+      - ".github/workflows/vmix-ci.yml"
+  pull_request:
+    paths:
+      - "frontend/vmix/**"
+      - "test/vmix/**"
+      - ".github/workflows/vmix-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: vMix C++17 Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
+
+      - name: Build and run all unit tests (ASan + UBSan)
+        run: |
+          set -euo pipefail
+          mkdir -p build/tests
+          CXX_FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wpedantic -Wshadow -fsanitize=address,undefined)
+
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/OverlayEngine.cpp test/vmix/test_overlay_engine.cpp -o build/tests/test_overlay_engine
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/StingerBank.cpp test/vmix/test_stinger_bank.cpp -o build/tests/test_stinger_bank
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/AudioBusMatrix.cpp test/vmix/test_audio_bus_matrix.cpp -o build/tests/test_audio_bus_matrix
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/OverlayEngine.cpp frontend/vmix/TriggerEngine.cpp test/vmix/test_trigger_engine.cpp -o build/tests/test_trigger_engine
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/OverlayEngine.cpp frontend/vmix/AudioBusMatrix.cpp frontend/vmix/VmixApiRouter.cpp test/vmix/test_vmix_api_router.cpp -o build/tests/test_vmix_api_router
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/DataSourceBinder.cpp test/vmix/test_data_source_binder.cpp -o build/tests/test_data_source_binder
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/ReplayController.cpp test/vmix/test_replay_controller.cpp -o build/tests/test_replay_controller
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/PtzController.cpp test/vmix/test_ptz_controller.cpp -o build/tests/test_ptz_controller
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/AudioBusMatrix.cpp frontend/vmix/MultiCorderController.cpp frontend/vmix/MixInputManager.cpp test/vmix/test_multicorder_and_mix.cpp -o build/tests/test_multicorder_and_mix
+          g++ "${CXX_FLAGS[@]}" frontend/vmix/ShortcutManager.cpp test/vmix/test_shortcut_manager.cpp -o build/tests/test_shortcut_manager
+
+          for bin in build/tests/test_*; do
+            echo "Running $bin"
+            "./$bin"
+          done
+
+      - name: Clang strict syntax check
+        run: clang++ -std=c++17 -Wall -Wextra -Werror -Wpedantic -fsyntax-only frontend/vmix/*.cpp
+
+  qt6-ui:
+    name: vMix Qt6 Switcher UI Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Install Qt6 and build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qt6-base-dev cmake ninja-build curl xvfb
+
+      - name: Configure and build obs-vmix-switcher
+        run: |
+          cmake -S frontend/vmix/ui -B build/vmix-ui -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/vmix-ui -j "$(nproc)"
+
+      - name: Smoke test live HTTP API under offscreen Qt
+        run: |
+          set -euo pipefail
+          QT_QPA_PLATFORM=offscreen ./build/vmix-ui/obs-vmix-switcher --port 18088 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -sf "http://127.0.0.1:18088/api/" > /tmp/state.xml; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          grep -q "<active>cam-1</active>" /tmp/state.xml
+          grep -q '<overlay number="2">bug-obs</overlay>' /tmp/state.xml
+
+          curl -sf "http://127.0.0.1:18088/api/?Function=OverlayInput1In&Input=lt-1" > /dev/null
+          curl -sf "http://127.0.0.1:18088/api/?Function=Cut&Input=vset-1" > /dev/null
+          curl -sf "http://127.0.0.1:18088/api/" > /tmp/state_after.xml
+          grep -q "<active>vset-1</active>" /tmp/state_after.xml
+          grep -q '<overlay number="1">lt-1</overlay>' /tmp/state_after.xml
+          echo "HTTP API smoke test passed"
+
+      - name: Upload obs-vmix-switcher binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: obs-vmix-switcher-linux-x64
+          path: build/vmix-ui/obs-vmix-switcher
