@@ -19,6 +19,8 @@
 
 #include "AudioBusMatrix.hpp"
 #include "DataSourceBinder.hpp"
+#include "MixInputManager.hpp"
+#include "MultiCorderController.hpp"
 #include "OverlayEngine.hpp"
 #include "PtzController.hpp"
 #include "ReplayController.hpp"
@@ -42,6 +44,7 @@
 #include <QTableWidget>
 #include <QTcpServer>
 #include <QTimer>
+#include <QUdpSocket>
 
 #include <array>
 #include <cstdint>
@@ -53,7 +56,7 @@ namespace obs::vmix::ui {
 class VmixMainWindow : public QMainWindow {
 	Q_OBJECT
 public:
-	explicit VmixMainWindow(uint16_t apiPort = 8088, QWidget *parent = nullptr);
+	explicit VmixMainWindow(uint16_t apiPort = 8088, uint16_t ptzPort = 52381, QWidget *parent = nullptr);
 	~VmixMainWindow() override = default;
 
 	uint16_t ApiPort() const noexcept;
@@ -90,6 +93,7 @@ private:
 	QWidget *BuildReplayTab();
 	QWidget *BuildTitlesTab();
 	QWidget *BuildPtzTab();
+	QWidget *BuildMixIsoTab();
 	QWidget *BuildTriggersApiTab();
 	QWidget *BuildFooterBar();
 
@@ -99,6 +103,7 @@ private:
 	void RefreshReplayList();
 	void RefreshTriggersList();
 	void RefreshCsvTable();
+	void RefreshMixIsoTab();
 	VmixInputItem *FindInput(const QString &uuid);
 	const VmixInputItem *FindInput(const QString &uuid) const;
 	RenderContextState BuildRenderContext() const;
@@ -112,6 +117,8 @@ private:
 	DataSourceBinder dataBinder_;
 	ReplayController replay_;
 	PtzController ptz_;
+	MultiCorderController multiCorderCtrl_;
+	MixInputManager mixManager_;
 	std::unique_ptr<VmixApiRouter> apiRouter_;
 
 	// Production state.
@@ -136,6 +143,9 @@ private:
 
 	// Networking & timers.
 	QTcpServer *httpServer_ = nullptr;
+	QUdpSocket *ptzSocket_ = nullptr;
+	QString ptzHost_ = "127.0.0.1";
+	uint16_t ptzPort_ = 52381;
 	QTimer *animTimer_ = nullptr;
 
 	// Key widgets.
@@ -176,6 +186,10 @@ private:
 
 	QLabel *ptzHexLabel_ = nullptr;
 	QSpinBox *ptzSpeedSpin_ = nullptr;
+	QLabel *ptzTargetLabel_ = nullptr;
+
+	QLabel *mix2StatusLabel_ = nullptr;
+	QTableWidget *isoTable_ = nullptr;
 
 	QListWidget *triggersList_ = nullptr;
 	QPlainTextEdit *apiLog_ = nullptr;
