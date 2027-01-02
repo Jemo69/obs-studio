@@ -678,6 +678,8 @@ bool OBSBasic::InitBasicConfigDefaults()
 	config_set_default_uint(activeConfiguration, "AdvOut", "Track4Bitrate", 160);
 	config_set_default_uint(activeConfiguration, "AdvOut", "Track5Bitrate", 160);
 	config_set_default_uint(activeConfiguration, "AdvOut", "Track6Bitrate", 160);
+	config_set_default_uint(activeConfiguration, "AdvOut", "Track7Bitrate", 160);
+	config_set_default_uint(activeConfiguration, "AdvOut", "Track8Bitrate", 160);
 
 	config_set_default_uint(activeConfiguration, "AdvOut", "RecSplitFileTime", 15);
 	config_set_default_uint(activeConfiguration, "AdvOut", "RecSplitFileSize", 2048);
