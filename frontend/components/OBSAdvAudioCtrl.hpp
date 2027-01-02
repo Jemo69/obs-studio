@@ -47,6 +47,8 @@ private:
 	QPointer<QCheckBox> mixer4;
 	QPointer<QCheckBox> mixer5;
 	QPointer<QCheckBox> mixer6;
+	QPointer<QCheckBox> mixer7;
+	QPointer<QCheckBox> mixer8;
 
 	std::vector<OBSSignal> sigs;
 

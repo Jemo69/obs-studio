@@ -42,7 +42,9 @@ function(set_target_properties_obs target)
     if(target STREQUAL obs-studio)
       get_property(obs_executables GLOBAL PROPERTY _OBS_EXECUTABLES)
       get_property(obs_modules GLOBAL PROPERTY OBS_MODULES_ENABLED)
-      add_dependencies(${target} ${obs_executables} ${obs_modules})
+      if(obs_executables OR obs_modules)
+        add_dependencies(${target} ${obs_executables} ${obs_modules})
+      endif()
 
       target_add_resource(${target} "${CMAKE_CURRENT_SOURCE_DIR}/../AUTHORS"
                           "${OBS_DATA_DESTINATION}/obs-studio/authors"
