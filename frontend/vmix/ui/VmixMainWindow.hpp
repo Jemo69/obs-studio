@@ -24,6 +24,7 @@
 #include "OverlayEngine.hpp"
 #include "PtzController.hpp"
 #include "ReplayController.hpp"
+#include "ShortcutManager.hpp"
 #include "StingerBank.hpp"
 #include "TriggerEngine.hpp"
 #include "VmixApiRouter.hpp"
@@ -60,6 +61,9 @@ public:
 	~VmixMainWindow() override = default;
 
 	uint16_t ApiPort() const noexcept;
+
+private:
+	void RegisterShortcuts();
 
 private slots:
 	void OnAnimationTick();
@@ -119,6 +123,7 @@ private:
 	PtzController ptz_;
 	MultiCorderController multiCorderCtrl_;
 	MixInputManager mixManager_;
+	ShortcutManager shortcuts_;
 	std::unique_ptr<VmixApiRouter> apiRouter_;
 
 	// Production state.

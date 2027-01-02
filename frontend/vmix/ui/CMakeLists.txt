@@ -29,6 +29,7 @@ add_executable(obs-vmix-switcher
   "${VMIX_CORE_DIR}/PtzController.cpp"
   "${VMIX_CORE_DIR}/MultiCorderController.cpp"
   "${VMIX_CORE_DIR}/MixInputManager.cpp"
+  "${VMIX_CORE_DIR}/ShortcutManager.cpp"
 )
 
 target_include_directories(obs-vmix-switcher PRIVATE

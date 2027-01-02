@@ -29,6 +29,7 @@
 #include <QHeaderView>
 #include <QHostAddress>
 #include <QLineEdit>
+#include <QShortcut>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QTabWidget>
@@ -191,6 +192,9 @@ VmixMainWindow::VmixMainWindow(uint16_t apiPort, uint16_t ptzPort, QWidget *pare
 	apiRouter_ = std::make_unique<VmixApiRouter>(overlays_, audio_, std::move(switcher));
 
 	BuildUi();
+	RegisterShortcuts();
+	setFocusPolicy(Qt::StrongFocus);
+	setFocus();
 
 	// Start live HTTP API server.
 	httpServer_ = new QTcpServer(this);
@@ -308,6 +312,19 @@ void VmixMainWindow::SeedDemoProduction()
 	// Secondary Mix 2 switcher.
 	mixManager_.CreateMix(2, "Stage Feed", "cam-1", "cam-2");
 
+	// Default vMix-style broadcast shortcuts (dispatched directly through VmixApiRouter).
+	shortcuts_.AddBinding("Space", "Function=Cut", ShortcutScope::Global);
+	shortcuts_.AddBinding("F", "Function=Fade&Duration=500", ShortcutScope::Global);
+	shortcuts_.AddBinding("F1", "Function=Stinger1", ShortcutScope::Global);
+	shortcuts_.AddBinding("F2", "Function=Stinger2", ShortcutScope::Global);
+	shortcuts_.AddBinding("F3", "Function=Stinger3", ShortcutScope::Global);
+	shortcuts_.AddBinding("F4", "Function=Stinger4", ShortcutScope::Global);
+	shortcuts_.AddBinding("1", "Function=OverlayInput1&Input=lt-1", ShortcutScope::Global);
+	shortcuts_.AddBinding("2", "Function=OverlayInput2&Input=bug-obs", ShortcutScope::Global);
+	shortcuts_.AddBinding("3", "Function=OverlayInput3&Input=score-1", ShortcutScope::Global);
+	shortcuts_.AddBinding("4", "Function=OverlayInput4&Input=ticker-1", ShortcutScope::Global);
+	shortcuts_.AddBinding("C", "Function=ClearOverlays", ShortcutScope::Global);
+
 	programUuid_ = "cam-1";
 	previewUuid_ = "cam-2";
 }
@@ -420,6 +437,7 @@ QWidget *VmixMainWindow::BuildTransitionColumn()
 	durationSpin_->setSingleStep(100);
 	durationSpin_->setValue(500);
 	durationSpin_->setFixedHeight(20);
+	durationSpin_->setFocusPolicy(Qt::ClickFocus);
 	durRow->addWidget(durationSpin_, 1);
 	durRow->addWidget(durLbl);
 	v->addLayout(durRow);
@@ -857,6 +875,7 @@ QWidget *VmixMainWindow::BuildTitlesTab()
 	v->addWidget(csvTable_, 2);
 
 	csvEdit_ = new QPlainTextEdit(w);
+	csvEdit_->setFocusPolicy(Qt::ClickFocus);
 	csvEdit_->setPlainText("Name,Role,Home,Away,Clock\n"
 			       "Jordan Reid,Lead Analyst,MOR 24,HOW 21,Q4 02:14\n"
 			       "Devon Carter,Play-by-Play,MOR 27,HOW 21,Q4 01:48\n"
@@ -906,6 +925,7 @@ QWidget *VmixMainWindow::BuildPtzTab()
 	ptzSpeedSpin_ = new QSpinBox(w);
 	ptzSpeedSpin_->setRange(1, 20);
 	ptzSpeedSpin_->setValue(8);
+	ptzSpeedSpin_->setFocusPolicy(Qt::ClickFocus);
 	zoomV->addWidget(ptzSpeedSpin_);
 	auto *zIn = new QPushButton("Zoom + (Tele)", w);
 	auto *zOut = new QPushButton("Zoom - (Wide)", w);
@@ -1613,6 +1633,42 @@ void VmixMainWindow::OnPtzCommand(const QString &label, const std::vector<uint8_
 				       : QString("UDP send failed (%1)").arg(sent);
 	ptzHexLabel_->setText(QString("%1  •  %2\n%3").arg(label, status, hex));
 	LogApiEvent(QString("[PTZ VISCA] %1 (%2): %3").arg(label, status, hex));
+}
+
+void VmixMainWindow::RegisterShortcuts()
+{
+	auto isTypingInEditor = [this]() {
+		QWidget *focused = focusWidget();
+		if (!focused || !focused->hasFocus()) {
+			return false;
+		}
+		return qobject_cast<QLineEdit *>(focused) != nullptr ||
+		       qobject_cast<QPlainTextEdit *>(focused) != nullptr ||
+		       qobject_cast<QSpinBox *>(focused) != nullptr;
+	};
+
+	const char *keys[] = {"Space", "F", "F1", "F2", "F3", "F4", "1", "2", "3", "4", "C", "B"};
+	for (const char *keyText : keys) {
+		auto *sc = new QShortcut(QKeySequence(QLatin1String(keyText)), this);
+		sc->setContext(Qt::ApplicationShortcut);
+		connect(sc, &QShortcut::activated, this, [this, keyStr = QString::fromLatin1(keyText), isTypingInEditor]() {
+			if (isTypingInEditor()) {
+				return;
+			}
+			if (keyStr == "B") {
+				ftbBtn_->toggle();
+				LogApiEvent(QString("[KEY B] FTB -> %1").arg(ftbActive_ ? "ON" : "OFF"));
+				return;
+			}
+			for (const std::string &query : shortcuts_.Resolve(keyStr.toStdString())) {
+				const VmixApiResponse resp = apiRouter_->DispatchQuery(query);
+				LogApiEvent(QString("[KEY %1 -> %2] ?%3")
+						    .arg(keyStr)
+						    .arg(resp.statusCode)
+						    .arg(QString::fromStdString(query)));
+			}
+		});
+	}
 }
 
 void VmixMainWindow::OnHttpConnection()
